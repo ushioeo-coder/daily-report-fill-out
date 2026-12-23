@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/session";
+import { AutoGrantNotice } from "./AutoGrantNotice";
 
 export default async function AdminLayout({
   children,
@@ -11,5 +12,10 @@ export default async function AdminLayout({
     redirect("/reports");
   }
 
-  return <>{children}</>;
+  return (
+    <>
+      <AutoGrantNotice />
+      {children}
+    </>
+  );
 }

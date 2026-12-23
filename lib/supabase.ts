@@ -389,3 +389,12 @@ export const supabase = {
     return new QueryBuilder(table);
   },
 };
+
+/**
+ * クエリビルダーで表現できない SQL を直接実行する（1文ずつ）。
+ * 値は必ず params で渡し、SQL 文字列に埋め込まないこと。
+ */
+export async function runSql<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+  const result = await pool.query(sql, params);
+  return result.rows as T[];
+}
