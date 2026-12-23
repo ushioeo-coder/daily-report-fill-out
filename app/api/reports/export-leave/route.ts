@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { getSession } from "@/lib/session";
 import { supabase } from "@/lib/supabase";
+import { calcCarryoverDays } from "@/lib/paid-leave";
 import { UUID_RE } from "@/lib/validation";
 import { centerMiddle, solidFill, thinAllBorders } from "@/lib/excel-styles";
 
@@ -71,6 +72,7 @@ function buildLeaveSheet(
   holidaySet: Set<string>,
 ) {
   const grantDate = new Date(grant.grant_date);
+  const grantDateStr = toDateStr(grant.grant_date);
   const expiryDate = new Date(grant.expiry_date);
   const grantedDays = Number(grant.granted_days);
   const startMonth = grantDate.getMonth(); // 0-indexed
@@ -344,7 +346,8 @@ function buildLeaveSheet(
         const symbol = SYMBOL_MAP[attendanceType] || "";
         cell.value = symbol;
         if (SYMBOL_FILL[symbol]) cell.fill = solidFill(SYMBOL_FILL[symbol]);
-        if (attendanceType === "有給") leaveCount++;
+        // 付与日より前の取得は「前年度繰越日数」で差し引き済みのため、二重に数えない
+        if (attendanceType === "有給" && dateStr >= grantDateStr) leaveCount++;
         if (attendanceType === "出勤" || attendanceType === "休日出勤") workCount++;
       }
       // 日報未入力の日は空欄のまま（"/" を自動挿入しない）
@@ -488,22 +491,14 @@ export async function POST(req: NextRequest) {
     Array.isArray(prevGrantsResult.data) ? prevGrantsResult.data : []
   ) as PrevGrantRow[];
 
-  const overlappingPrev = prevGrantRows.find((g) => {
-    const gd = toDateStr(g.grant_date);
-    const exp = toDateStr(g.expiry_date);
-    return gd < grantDateStr && exp >= grantDateStr;
-  });
-
   // ─── 日報・休日・前回有給使用数 を並列取得 ─────────────────────
-  const prevUsedQuery = overlappingPrev
-    ? supabase
-        .from("daily_reports")
-        .select("id")
-        .eq("user_id", user_id)
-        .eq("attendance_type", "有給")
-        .gte("report_date", toDateStr(overlappingPrev.grant_date))
-        .lt("report_date", grantDateStr)
-    : Promise.resolve({ data: [] as { id: string }[], error: null });
+  // 繰越の計算には、この付与日より前の有給取得日がすべて必要
+  const prevUsedQuery = supabase
+    .from("daily_reports")
+    .select("report_date")
+    .eq("user_id", user_id)
+    .eq("attendance_type", "有給")
+    .lt("report_date", grantDateStr);
 
   const [reportsResult, holidaysResult, prevUsedResult] = await Promise.all([
     supabase
@@ -520,7 +515,7 @@ export async function POST(req: NextRequest) {
     prevUsedQuery,
   ]);
 
-  if (reportsResult.error) {
+  if (reportsResult.error || prevUsedResult.error || prevGrantsResult.error) {
     return NextResponse.json(
       { error: "日報データの取得に失敗しました。" },
       { status: 500 },
@@ -528,13 +523,14 @@ export async function POST(req: NextRequest) {
   }
 
   // ─── 繰越日数の算出 ────────────────────────────────────────────
-  let carryoverDays = 0;
-  if (overlappingPrev) {
-    const prevUsed = Array.isArray(prevUsedResult.data)
-      ? prevUsedResult.data.length
-      : 0;
-    carryoverDays = Math.max(0, Number(overlappingPrev.granted_days) - prevUsed);
-  }
+  const prevUsedRows = (
+    Array.isArray(prevUsedResult.data) ? prevUsedResult.data : []
+  ) as { report_date: string | Date }[];
+  const carryoverDays = calcCarryoverDays(
+    prevGrantRows,
+    prevUsedRows.map((r) => r.report_date),
+    grant.grant_date
+  );
 
   // ─── 休日セットの構築 ──────────────────────────────────────────
   const holidaySet = new Set<string>();

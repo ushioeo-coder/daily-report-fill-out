@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { supabase } from "@/lib/supabase";
+import { summarizePaidLeave } from "@/lib/paid-leave";
 
 /**
  * GET /api/paid-leave/me
@@ -32,7 +33,7 @@ export async function GET() {
   // 有給取得済み日数（出勤区分が「有給」の日報件数）
   const { data: usedReports, error: usedError } = await supabase
     .from("daily_reports")
-    .select("id")
+    .select("report_date")
     .eq("user_id", userId)
     .eq("attendance_type", "有給");
 
@@ -44,45 +45,16 @@ export async function GET() {
   }
 
   const usedReportRows = Array.isArray(usedReports)
-    ? (usedReports as { id: string }[])
+    ? (usedReports as { report_date: string | Date }[])
     : [];
   const grantRows = Array.isArray(grants)
-    ? (grants as { expiry_date: string | Date; granted_days: number | string }[])
+    ? (grants as { grant_date: string | Date; expiry_date: string | Date; granted_days: number | string }[])
     : [];
 
-  const rawUsed = usedReportRows.length; // 全期間の有給取得日数（FIFO計算の入力）
-  const today = new Date().toISOString().split("T")[0];
-
-  // ─── FIFO方式で付与ごとに消化日数を割り当て ───────────────────────────
-  // 有効期限の古い付与から順に消化日数を割り当てる。
-  // 期限切れ年度に消化した分は期限切れ付与から引かれ、有効年度の残日数は守られる。
-  const allGrants = [...grantRows];
-  allGrants.sort(
-    (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime()
+  const summary = summarizePaidLeave(
+    grantRows,
+    usedReportRows.map((r) => r.report_date)
   );
 
-  const buckets = allGrants.map((g) => ({
-    expiryStr: new Date(g.expiry_date).toISOString().slice(0, 10),
-    granted: Number(g.granted_days),
-    remaining: Number(g.granted_days),
-  }));
-
-  let leftover = rawUsed;
-  for (const bucket of buckets) {
-    if (leftover <= 0) break;
-    const deduct = Math.min(leftover, bucket.remaining);
-    bucket.remaining -= deduct;
-    leftover -= deduct;
-  }
-
-  const validBuckets = buckets.filter((b) => b.expiryStr >= today);
-  const totalGranted = validBuckets.reduce((sum, b) => sum + b.granted, 0);
-  const remainingDays = validBuckets.reduce((sum, b) => sum + b.remaining, 0);
-  const usedDays = totalGranted - remainingDays;
-
-  return NextResponse.json({
-    total_granted: totalGranted,
-    used_days: usedDays,
-    remaining_days: remainingDays,
-  });
+  return NextResponse.json(summary);
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { getSession } from "@/lib/session";
 import { supabase } from "@/lib/supabase";
+import { summarizePaidLeave } from "@/lib/paid-leave";
 import { computeDerivedColumns } from "@/lib/calc";
 import { UUID_RE } from "@/lib/validation";
 import { centerMiddle, THIN_BORDER, solidFill, thinAllBorders } from "@/lib/excel-styles";
@@ -717,7 +718,7 @@ export async function POST(req: NextRequest) {
       userIdList.map((uid) =>
         supabase
           .from("paid_leave_grants")
-          .select("user_id, granted_days, expiry_date")
+          .select("user_id, grant_date, granted_days, expiry_date")
           .eq("user_id", uid)
           .order("expiry_date", { ascending: true })
       )
@@ -726,51 +727,26 @@ export async function POST(req: NextRequest) {
       userIdList.map((uid) =>
         supabase
           .from("daily_reports")
-          .select("user_id")
+          .select("user_id, report_date")
           .eq("user_id", uid)
           .eq("attendance_type", "有給")
       )
     ),
   ]);
 
-  const allGrants  = grantsResults.flatMap((r) => (r.data ?? []) as { user_id: string; granted_days: number | string; expiry_date: string | Date }[]);
-  const allUsedRows = usedResults.flatMap((r)  => (r.data ?? []) as { user_id: string }[]);
+  const allGrants  = grantsResults.flatMap((r) => (r.data ?? []) as { user_id: string; grant_date: string | Date; granted_days: number | string; expiry_date: string | Date }[]);
+  const allUsedRows = usedResults.flatMap((r)  => (r.data ?? []) as { user_id: string; report_date: string | Date }[]);
 
-  const todayStr = new Date().toISOString().split("T")[0];
   const userPaidLeaveMap = new Map<string, PaidLeaveInfo>();
 
   for (const uid of userIdList) {
-    // 有効期限の古い順にソートされたバケツを作成
-    const grants = allGrants
-      .filter((g) => g.user_id === uid)
-      .sort((a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime());
-
-    const rawUsed = allUsedRows.filter((r) => r.user_id === uid).length;
-
-    const buckets = grants.map((g) => ({
-      expiryStr: new Date(g.expiry_date).toISOString().slice(0, 10),
-      granted:   Number(g.granted_days),
-      remaining: Number(g.granted_days),
-    }));
-
-    // FIFO: 古い付与から順に消化を割り当て
-    let leftover = rawUsed;
-    for (const b of buckets) {
-      if (leftover <= 0) break;
-      const deduct = Math.min(leftover, b.remaining);
-      b.remaining -= deduct;
-      leftover -= deduct;
-    }
-
-    const validBuckets  = buckets.filter((b) => b.expiryStr >= todayStr);
-    const totalGranted  = validBuckets.reduce((s, b) => s + b.granted, 0);
-    const remainingDays = validBuckets.reduce((s, b) => s + b.remaining, 0);
-
-    userPaidLeaveMap.set(uid, {
-      total_granted:  totalGranted,
-      used_days:      totalGranted - remainingDays,
-      remaining_days: remainingDays,
-    });
+    userPaidLeaveMap.set(
+      uid,
+      summarizePaidLeave(
+        allGrants.filter((g) => g.user_id === uid),
+        allUsedRows.filter((r) => r.user_id === uid).map((r) => r.report_date)
+      )
+    );
   }
 
   // ─── 当月の法定休日を取得（管理者が設定した休日をExcelに反映） ──────────
