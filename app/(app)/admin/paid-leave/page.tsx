@@ -1,6 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { Fragment, useState, useEffect, useCallback } from "react";
+import {
+  EMPTY_DRAFT,
+  GrantFields,
+  draftToBody,
+  isDraftComplete,
+  type GrantDraft,
+} from "./GrantFields";
 
 // 社員情報の型定義
 type User = { id: string; employee_id: string; name: string };
@@ -39,10 +46,10 @@ export default function PaidLeavePage() {
   const [submitting, setSubmitting] = useState(false);
 
   // 新規付与フォームの入力値
-  const [grantDate, setGrantDate] = useState("");
-  const [grantedDays, setGrantedDays] = useState("10");
-  const [expiryDate, setExpiryDate] = useState("");
-  const [grantNote, setGrantNote] = useState("");
+  const [draft, setDraft] = useState<GrantDraft>(EMPTY_DRAFT);
+  // 編集中の付与（編集していないときは null）
+  const [editing, setEditing] = useState<{ id: string; draft: GrantDraft } | null>(null);
+  const [saving, setSaving] = useState(false);
 
   // 画面表示時に社員一覧を取得
   useEffect(() => {
@@ -72,10 +79,7 @@ export default function PaidLeavePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           user_id: selectedUserId,
-          grant_date: grantDate,
-          granted_days: Number(grantedDays),
-          expiry_date: expiryDate,
-          note: grantNote || null,
+          ...draftToBody(draft),
         }),
       });
       if (!res.ok) {
@@ -86,13 +90,53 @@ export default function PaidLeavePage() {
       }
       setMessage("有給を付与しました。");
       setMessageType("info");
-      setGrantDate("");
-      setGrantedDays("10");
-      setExpiryDate("");
-      setGrantNote("");
+      setDraft(EMPTY_DRAFT);
       await fetchInfo();
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  // 編集を始める（登録済みの内容を入力欄に入れる）
+  function startEdit(g: Grant) {
+    setMessage("");
+    setEditing({
+      id: g.id,
+      draft: {
+        grantDate: g.grant_date.slice(0, 10),
+        grantedDays: String(Number(g.granted_days)),
+        expiryDate: g.expiry_date.slice(0, 10),
+        note: g.note ?? "",
+      },
+    });
+  }
+
+  // 編集内容を保存する
+  async function saveEdit() {
+    if (!editing) return;
+    setMessage("");
+    setSaving(true);
+    try {
+      const res = await fetch("/api/paid-leave", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: editing.id, ...draftToBody(editing.draft) }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setMessage(d.error ?? "修正に失敗しました。");
+        setMessageType("error");
+        return;
+      }
+      setEditing(null);
+      setMessage("付与記録を修正しました。");
+      setMessageType("info");
+      await fetchInfo();
+    } catch {
+      setMessage("通信エラーが発生しました。");
+      setMessageType("error");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -133,6 +177,7 @@ export default function PaidLeavePage() {
           onChange={(e) => {
             setSelectedUserId(e.target.value);
             setInfo(null);
+            setEditing(null);
             setMessage("");
           }}
           className="w-full max-w-xs rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -201,7 +246,7 @@ export default function PaidLeavePage() {
           </div>
 
           {/* 付与履歴テーブル */}
-          <div className="mb-6 rounded-xl border bg-white shadow-sm overflow-hidden">
+          <div className="mb-6 rounded-xl border bg-white shadow-sm overflow-x-auto">
             <div className="border-b bg-gray-50 px-4 py-3">
               <h2 className="text-sm font-semibold text-gray-700">
                 付与履歴
@@ -235,7 +280,8 @@ export default function PaidLeavePage() {
                   const today = new Date().toISOString().slice(0, 10);
                   const expired = g.expiry_date.slice(0, 10) < today;
                   return (
-                    <tr key={g.id} className={`border-b last:border-0 ${expired ? "opacity-50" : ""}`}>
+                    <Fragment key={g.id}>
+                    <tr className={`border-b last:border-0 ${expired ? "opacity-50" : ""}`}>
                       <td className="px-4 py-3 text-gray-800">{formatDate(g.grant_date)}</td>
                       <td className="px-4 py-3 font-semibold text-gray-800">{Number(g.granted_days)}日</td>
                       <td className="px-4 py-3 text-gray-700">{formatDate(g.expiry_date)}</td>
@@ -247,16 +293,50 @@ export default function PaidLeavePage() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-gray-500 text-xs">{g.note ?? "—"}</td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <button
+                          onClick={() => startEdit(g)}
+                          disabled={saving || deleting === g.id || editing?.id === g.id}
+                          className="rounded px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 hover:text-blue-800 disabled:opacity-40"
+                        >
+                          編集
+                        </button>
                         <button
                           onClick={() => deleteGrant(g.id)}
-                          disabled={deleting === g.id}
+                          disabled={saving || deleting === g.id || editing?.id === g.id}
                           className="rounded px-2 py-1 text-xs text-red-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
                         >
                           {deleting === g.id ? "削除中..." : "削除"}
                         </button>
                       </td>
                     </tr>
+                    {editing?.id === g.id && (
+                      <tr className="border-b bg-blue-50/50 last:border-0">
+                        <td colSpan={6} className="px-4 py-4">
+                          <GrantFields
+                            draft={editing.draft}
+                            onChange={(d) => setEditing({ id: g.id, draft: d })}
+                          />
+                          <div className="mt-3 flex items-center gap-2">
+                            <button
+                              onClick={saveEdit}
+                              disabled={!isDraftComplete(editing.draft) || saving}
+                              className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                            >
+                              {saving ? "保存中..." : "保存"}
+                            </button>
+                            <button
+                              onClick={() => setEditing(null)}
+                              disabled={saving}
+                              className="rounded-lg border border-gray-300 bg-white px-4 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                            >
+                              キャンセル
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -273,60 +353,11 @@ export default function PaidLeavePage() {
                 </span>
               )}
             </h2>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-gray-600">
-                  付与年月日 <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="date"
-                  value={grantDate}
-                  onChange={(e) => setGrantDate(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-gray-600">
-                  付与日数 <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  max="40"
-                  value={grantedDays}
-                  onChange={(e) => setGrantedDays(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-gray-600">
-                  有効期限 <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="date"
-                  value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-gray-600">
-                  備考（任意）
-                </label>
-                <input
-                  type="text"
-                  value={grantNote}
-                  onChange={(e) => setGrantNote(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  placeholder="例: 2026年度付与分"
-                />
-              </div>
-            </div>
+            <GrantFields draft={draft} onChange={setDraft} />
             <div className="mt-4 flex items-center gap-3">
               <button
                 onClick={addGrant}
-                disabled={!grantDate || !expiryDate || submitting}
+                disabled={!isDraftComplete(draft) || submitting}
                 className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none transition-colors"
               >
                 {submitting ? "登録中..." : "付与登録"}
