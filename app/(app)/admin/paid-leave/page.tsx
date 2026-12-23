@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useState, useEffect, useCallback } from "react";
+import { AutoGrantSchedule } from "./AutoGrantSchedule";
 import {
   EMPTY_DRAFT,
   GrantFields,
@@ -166,6 +167,8 @@ export default function PaidLeavePage() {
     <div className="max-w-3xl">
       <h1 className="mb-1 text-xl font-bold text-gray-800">有給管理</h1>
       <p className="mb-6 text-xs text-gray-500">社員の有給付与・残日数の確認・管理ができます。</p>
+
+      <AutoGrantSchedule />
 
       {/* 社員選択カード */}
       <div className="mb-6 rounded-xl border bg-white p-5 shadow-sm">
