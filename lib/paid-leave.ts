@@ -38,6 +38,17 @@ export function todayInJapan(now: Date = new Date()): string {
 }
 
 /**
+ * 付与日から2年間有効とした場合の有効期限（2年後の前日）を返す。
+ * 例: 2026-05-01 → 2028-04-30。入力途中などで日付として読めない場合は空文字。
+ */
+export function defaultExpiryDate(grantDate: string): string {
+  const match = grantDate.match(/^([12]\d{3})-(\d{2})-(\d{2})$/);
+  if (!match) return "";
+  const [y, m, d] = match.slice(1).map(Number);
+  return new Date(Date.UTC(y + 2, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+
+/**
  * 有給を取得した日ごとに、どの付与から使ったかを割り当てる。
  *
  * 1. 取得日が有効期間内の付与のうち、期限の近いものから引く
