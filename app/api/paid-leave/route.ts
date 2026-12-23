@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { supabase } from "@/lib/supabase";
+import { summarizePaidLeave } from "@/lib/paid-leave";
 import { UUID_RE } from "@/lib/validation";
 
 // 日付形式チェック用の正規表現
@@ -44,7 +45,7 @@ export async function GET(req: NextRequest) {
   // 有給取得日数（出勤区分が「有給」の日報件数）
   const { data: usedReports, error: usedError } = await supabase
     .from("daily_reports")
-    .select("id")
+    .select("report_date")
     .eq("user_id", userId)
     .eq("attendance_type", "有給");
 
@@ -56,60 +57,20 @@ export async function GET(req: NextRequest) {
   }
 
   const usedReportRows = Array.isArray(usedReports)
-    ? (usedReports as { id: string }[])
+    ? (usedReports as { report_date: string | Date }[])
     : [];
   const grantRows = Array.isArray(grants)
     ? (grants as { id: string; user_id: string; grant_date: string | Date; granted_days: number | string; expiry_date: string | Date; note?: string | null }[])
     : [];
 
-  const rawUsed = usedReportRows.length; // 全期間の有給取得日数（FIFO計算の入力）
-  const today = new Date().toISOString().split("T")[0];
-
-  // ─── FIFO方式で付与ごとに消化日数を割り当て ───────────────────────────
-  // pg ライブラリは date/timestamp 型を JavaScript の Date オブジェクトで返す場合があるため
-  // new Date() で正規化してから比較する（文字列との直接比較は型ミスマッチで常に false になる）
-  //
-  // 考え方（先入れ先出し）:
-  //   有効期限の古い付与から順に消化日数を割り当てる。
-  //   期限切れ付与を使い切った後、残った消化日数が有効期限内の付与に当たる。
-  //   → 期限切れ年度に消化した分は期限切れ付与から引かれ、有効年度の残日数は守られる。
-  //
-  // 例: 2025年度 10日付与(期限切れ)に5日消化 / 2026年度 10日付与(有効)
-  //   → FIFOで2025年度バケツから5日引く → 2026年度バケツは10日まるまま → 残日数 10日
-  const allGrants = [...grantRows];
-  // 有効期限の古い順（昇順）でソート
-  allGrants.sort(
-    (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime()
+  const summary = summarizePaidLeave(
+    grantRows,
+    usedReportRows.map((r) => r.report_date)
   );
-
-  // 各付与をバケツとして初期化
-  const buckets = allGrants.map((g) => ({
-    expiryStr: new Date(g.expiry_date).toISOString().slice(0, 10),
-    granted: Number(g.granted_days),
-    remaining: Number(g.granted_days),
-  }));
-
-  // 消化日数をFIFOで各バケツから引く
-  let leftover = rawUsed;
-  for (const bucket of buckets) {
-    if (leftover <= 0) break;
-    const deduct = Math.min(leftover, bucket.remaining);
-    bucket.remaining -= deduct;
-    leftover -= deduct;
-  }
-
-  // 有効期限内のバケツのみで集計
-  const validBuckets = buckets.filter((b) => b.expiryStr >= today);
-  const totalGranted = validBuckets.reduce((sum, b) => sum + b.granted, 0);
-  const remainingDays = validBuckets.reduce((sum, b) => sum + b.remaining, 0);
-  // 取得済み = 有効期限内の付与から消化した日数
-  const usedDays = totalGranted - remainingDays;
 
   return NextResponse.json({
     grants: grantRows,
-    used_days: usedDays,
-    total_granted: totalGranted,
-    remaining_days: remainingDays,
+    ...summary,
   });
 }
 
