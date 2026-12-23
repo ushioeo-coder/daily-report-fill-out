@@ -72,6 +72,7 @@ function buildLeaveSheet(
   holidaySet: Set<string>,
 ) {
   const grantDate = new Date(grant.grant_date);
+  const grantDateStr = toDateStr(grant.grant_date);
   const expiryDate = new Date(grant.expiry_date);
   const grantedDays = Number(grant.granted_days);
   const startMonth = grantDate.getMonth(); // 0-indexed
@@ -345,7 +346,8 @@ function buildLeaveSheet(
         const symbol = SYMBOL_MAP[attendanceType] || "";
         cell.value = symbol;
         if (SYMBOL_FILL[symbol]) cell.fill = solidFill(SYMBOL_FILL[symbol]);
-        if (attendanceType === "有給") leaveCount++;
+        // 付与日より前の取得は「前年度繰越日数」で差し引き済みのため、二重に数えない
+        if (attendanceType === "有給" && dateStr >= grantDateStr) leaveCount++;
         if (attendanceType === "出勤" || attendanceType === "休日出勤") workCount++;
       }
       // 日報未入力の日は空欄のまま（"/" を自動挿入しない）
